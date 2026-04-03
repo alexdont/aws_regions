@@ -2,22 +2,22 @@ defmodule AwsRegions do
   @moduledoc """
   Provides a list of all available AWS regions with geography and continent data.
 
+  All functions return English data by default. Pass `lang: "xx"` to get
+  translated region names and geography.
+
   ## Usage
 
       AwsRegions.list()
       # => [%{code: "us-east-1", name: "US East (N. Virginia)", geography: "United States of America", continent: "North America"}, ...]
 
-      AwsRegions.codes()
-      # => ["us-east-1", "us-east-2", ...]
+      AwsRegions.list(lang: "zh")
+      # => [%{code: "us-east-1", name: "美国东部（弗吉尼亚北部）", geography: "美国", continent: "North America"}, ...]
 
       AwsRegions.get("us-east-1")
       # => {:ok, %{code: "us-east-1", name: "US East (N. Virginia)", geography: "United States of America", continent: "North America"}}
 
-      AwsRegions.by_continent("Europe")
-      # => [%{code: "eu-central-1", name: "Europe (Frankfurt)", geography: "Germany", continent: "Europe"}, ...]
-
-      AwsRegions.continents()
-      # => ["Africa", "Asia Pacific", "Europe", "Middle East", "North America", "South America"]
+      AwsRegions.supported_languages()
+      # => ["en", "zh"]
   """
 
   @type region :: %{
@@ -76,10 +76,22 @@ defmodule AwsRegions do
   @doc """
   Returns a list of all AWS regions.
 
-  Each region is a map with `:code`, `:name`, `:geography`, and `:continent` keys.
+  ## Options
+
+    * `:lang` - language code for translation (e.g. `"zh"`). Defaults to English.
+
+  ## Examples
+
+      iex> [first | _] = AwsRegions.list()
+      iex> first.code
+      "us-east-1"
   """
-  @spec list() :: [region()]
-  def list, do: @regions
+  @spec list(keyword()) :: [region()] | {:error, :unsupported_language}
+  def list(opts \\ []) do
+    with {:ok, regions} <- maybe_translate(@regions, opts) do
+      regions
+    end
+  end
 
   @doc """
   Returns a list of all AWS region codes.
@@ -119,6 +131,10 @@ defmodule AwsRegions do
 
   Returns a list of `{continent, regions}` tuples.
 
+  ## Options
+
+    * `:lang` - language code for translation (e.g. `"zh"`). Defaults to English.
+
   ## Examples
 
       iex> [{continent, regions} | _] = AwsRegions.group_by_continent()
@@ -127,15 +143,21 @@ defmodule AwsRegions do
       iex> length(regions)
       1
   """
-  @spec group_by_continent() :: [{String.t(), [region()]}]
-  def group_by_continent do
-    @regions
-    |> Enum.group_by(& &1.continent)
-    |> Enum.sort_by(&elem(&1, 0))
+  @spec group_by_continent(keyword()) :: [{String.t(), [region()]}] | {:error, :unsupported_language}
+  def group_by_continent(opts \\ []) do
+    with {:ok, regions} <- maybe_translate(@regions, opts) do
+      regions
+      |> Enum.group_by(& &1.continent)
+      |> Enum.sort_by(&elem(&1, 0))
+    end
   end
 
   @doc """
   Returns all regions in the given continent.
+
+  ## Options
+
+    * `:lang` - language code for translation (e.g. `"zh"`). Defaults to English.
 
   ## Examples
 
@@ -145,13 +167,21 @@ defmodule AwsRegions do
       iex> AwsRegions.by_continent("invalid")
       []
   """
-  @spec by_continent(String.t()) :: [region()]
-  def by_continent(continent) do
-    Enum.filter(@regions, &(&1.continent == continent))
+  @spec by_continent(String.t(), keyword()) :: [region()] | {:error, :unsupported_language}
+  def by_continent(continent, opts \\ []) do
+    filtered = Enum.filter(@regions, &(&1.continent == continent))
+
+    with {:ok, regions} <- maybe_translate(filtered, opts) do
+      regions
+    end
   end
 
   @doc """
   Looks up a region by its code.
+
+  ## Options
+
+    * `:lang` - language code for translation (e.g. `"zh"`). Defaults to English.
 
   ## Examples
 
@@ -161,11 +191,16 @@ defmodule AwsRegions do
       iex> AwsRegions.get("invalid")
       :error
   """
-  @spec get(String.t()) :: {:ok, region()} | :error
-  def get(code) do
+  @spec get(String.t(), keyword()) :: {:ok, region()} | :error | {:error, :unsupported_language}
+  def get(code, opts \\ []) do
     case Map.fetch(@region_map, code) do
-      {:ok, _region} = result -> result
-      :error -> :error
+      {:ok, region} ->
+        with {:ok, [translated]} <- maybe_translate([region], opts) do
+          {:ok, translated}
+        end
+
+      :error ->
+        :error
     end
   end
 
@@ -179,4 +214,45 @@ defmodule AwsRegions do
   """
   @spec count() :: non_neg_integer()
   def count, do: length(@regions)
+
+  @doc """
+  Returns a sorted list of all supported language codes, including `"en"`.
+
+  ## Examples
+
+      iex> "en" in AwsRegions.supported_languages()
+      true
+  """
+  @spec supported_languages() :: [String.t()]
+  def supported_languages do
+    ["en" | AwsRegions.Translations.supported()] |> Enum.sort()
+  end
+
+  defp maybe_translate(regions, opts) do
+    case Keyword.get(opts, :lang) do
+      nil -> {:ok, regions}
+      "en" -> {:ok, regions}
+      lang -> translate(regions, lang)
+    end
+  end
+
+  defp translate(regions, lang) do
+    case AwsRegions.Translations.get(lang) do
+      {:ok, module} ->
+        translations = module.regions()
+
+        translated =
+          Enum.map(regions, fn region ->
+            case Map.get(translations, region.code) do
+              nil -> region
+              tr -> %{region | name: tr.name, geography: tr.geography}
+            end
+          end)
+
+        {:ok, translated}
+
+      :error ->
+        {:error, :unsupported_language}
+    end
+  end
 end
